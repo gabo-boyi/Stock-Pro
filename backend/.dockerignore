@@ -1,0 +1,6 @@
+venv
+__pycache__
+*.log
+*.json
+*.json.gz
+*.bak*

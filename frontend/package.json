@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "build:docker": "vite build",
+    "preview": "vite preview",
+    "test:rules": "tsc src/supplyRuleValidation.ts --module commonjs --target ES2022 --skipLibCheck --outDir /tmp/stockpro-rule-tests && node tests/supplyRuleValidation.test.cjs"
   },
   "keywords": [],
   "author": "",
@@ -20,7 +22,6 @@
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "tailwind-merge": "^3.4.0",
-    "xlsx": "^0.18.5",
     "xlsx-js-style": "^1.2.0"
   },
   "devDependencies": {
@@ -28,9 +29,6 @@
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.2",
-    "autoprefixer": "^10.4.23",
-    "postcss": "^8.5.6",
-    "stream-browserify": "^3.0.0",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
     "vite": "^7.3.0",

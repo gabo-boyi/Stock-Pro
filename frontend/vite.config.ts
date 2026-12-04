@@ -18,7 +18,7 @@ export default defineConfig({
             },
         }),
     ],
-    base: '/stock/',
+    base: '/',
     optimizeDeps: {
         include: ['xlsx-js-style'],
     },
@@ -34,7 +34,8 @@ export default defineConfig({
     },
     preview: {
         host: '0.0.0.0',
-        port: 3007,
+        port: 5173,
+        allowedHosts: true,
         proxy: {
             '/api': {
                 target: 'http://localhost:5176',

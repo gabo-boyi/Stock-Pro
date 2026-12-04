@@ -4,7 +4,7 @@ import { LayoutDashboard, Lock, User, AlertCircle, Loader2 } from 'lucide-react'
 import axios from 'axios';
 
 interface LoginProps {
-    onLogin: (token: string, user: string, warehouseAccess?: string) => void;
+    onLogin: (token: string, user: string, warehouseAccess?: string, profileFlags?: Record<string, any>) => void;
 }
 
 const Login: React.FC<LoginProps> = ({ onLogin }) => {
@@ -30,7 +30,7 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
                     sessionStorage.setItem('stock_token', token);
                     sessionStorage.setItem('stock_user', user);
                 }
-                onLogin(token, user, warehouse_access);
+                onLogin(token, user, warehouse_access, response.data);
             }
         } catch (err: any) {
             setError(err.response?.data?.message || 'Error al iniciar sesión');

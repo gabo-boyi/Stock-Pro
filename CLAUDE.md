@@ -41,8 +41,18 @@ Odoo (JSON-RPC) → OptimizedOdooSync → last_sync_cache.json (18-20MB) → /ap
 ```
 
 - Frontend **never** queries Odoo directly. All data comes from `/api/products`, which reads the cache file.
-- Auto-sync fires 30 min **after** the previous sync finishes (`auto_sync_task()` in `main.py:1284`).
-- `_is_syncing` global flag prevents overlapping syncs; `sync_watchdog_task()` resets if stuck >300 s.
+- Auto-sync fires 30 min **after** the previous sync finishes (`auto_sync_task()`).
+- `_sync_lock` (physical lock, not just a flag) prevents overlapping syncs. **Corrected
+  2026-09-03**: `sync_watchdog_task()` does NOT reset or release the lock if a cycle is
+  stuck (that behavior was removed — see "P0-1" comments in `main.py`, `SYNC_TIMEOUT_SEC`).
+  It only logs `WATCHDOG STALLED` after 600s. The only thing that releases the lock is
+  `fetch_active_products_data()` itself, in its own `finally`. See
+  `/home/gabrielb/.claude/plans/ok-puedes-revisar-el-shimmering-fountain.md` for the
+  2026-08-31 incident (host crashed twice, load avg 78/32) and the stability plan
+  (Docker `cpus` limit + `nice`/`ionice`, mid-cycle `_try_release_memory()` calls,
+  `MID_CYCLE_ABORT_MODE`) that came out of it — phases 1-3 are deployed, phase 4
+  (`ROTATION_LOCATION_FILTER_MODE`, acota el domain de rotación/devoluciones a las
+  ubicaciones "Existencias") is deployed in `off` as of 2026-09-03, pending validation.
 - Next sync time is exposed via `X-Next-Sync` response header and tiny sidecar `backend/next_sync.json` — never by rewriting the full cache.
 
 ### Backend (`backend/main.py`)
@@ -57,15 +67,30 @@ FastAPI app on port 5176. Key responsibilities:
 
 `OdooClient` (class at `main.py:242`) handles JSON-RPC session auth and `call_kw()` calls.
 
-### Optimized sync (`backend/optimized_sync.py`)
+### Sync (`fetch_active_products_data()` in `backend/main.py`)
 
-`OptimizedOdooSync.fetch_optimized()` runs 4 sequential phases:
-1. **Discovery** — fetch warehouses, locations, product IDs.
-2. **Extraction** — parallel Odoo `read_group` calls via `ThreadPoolExecutor` (high worker count for I/O-bound calls; GIL released).
-3. **Processing** — build rotation, stock, revenue, PO, orderpoint maps.
-4. **Cache write** — assemble and write `last_sync_cache.json` + `.gz`.
+**Corrected 2026-09-03**: there is no `optimized_sync.py` / `sync_optimizer.py` — those
+files don't exist in this repo (verified: no such files, no `USE_OPTIMIZED_SYNC` var
+anywhere). Everything lives inline in `main.py`'s single ~6000-line file. Real phases,
+in order (see `_set_sync_phase()` calls): `discovery` → `rotation` (rotation/returns/
+stock/POS-value, chunked by product_id range to bound RAM) → `xyz` → `pending_po` →
+`last_rule_runs` → `product_details` → `abc` → `final_assembly` → `cache_write`.
 
-`sync_optimizer.py` provides `DynamicWorkerPool`, `CircuitBreaker`, `MetricsCollector`, `DeltaSyncManager` (supporting infrastructure).
+Three independent `off|shadow|on` feature flags exist for optimizing the heaviest,
+historically-full-refetch-every-cycle parts — all currently `off` in production, each
+with its own shadow-mode diff logging exposed at `/api/sync/metrics`:
+- `ROTATION_SIDECAR_MODE` (ATI-SYNC-OPT-001): serve rotation 30/90/180d from a daily
+  sidecar cache (`daily_sales_cache.json`, rebuilt every few hours by
+  `daily_sales_builder_task()`) instead of re-fetching the full window from Odoo every
+  cycle. **Paused deliberately** — coincided with the 2026-08-31 incident (see plan
+  above), not confirmed as sole cause but not re-enabled since.
+- `XYZ_CACHE_MODE` (ATI-SYNC-OPT-002): same idea for the 12 monthly XYZ buckets — 11 of
+  12 months are closed and never change. Same pause as above.
+- `ROTATION_LOCATION_FILTER_MODE` (ATI-SYNC-OPT-003, Fase 4 of the stability plan):
+  narrows the rotation/returns Odoo query domain to just the ~47 "Existencias" sale
+  locations instead of all internal locations (today's approach fetches everything then
+  discards non-Existencias rows in Python — the phase that spiked to +14GB RSS in the
+  incident). Deployed in `off` 2026-09-03; not yet validated in `shadow`.
 
 ### Frontend (`frontend/src/App.tsx`)
 

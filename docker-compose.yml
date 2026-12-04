@@ -1,0 +1,112 @@
+services:
+  quiebra-backend:
+    build: ./backend
+    container_name: quiebra-backend
+    restart: unless-stopped
+    mem_limit: 10g
+    memswap_limit: 12g
+    cpus: "2.0"
+    # Logs de este servicio son los más útiles para depurar ciclos de sync (odoo-call,
+    # sync-memory, shadow diffs) -> más presupuesto que el resto (100MB vs 30MB).
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    environment:
+      - TZ=America/La_Paz
+      - SYNC_ENABLED=true
+      # Reparación RAM 2026-09-01: probado como hipótesis para la fuga de RSS de
+      # rotation (glibc puede crear una arena de malloc por hilo bajo contención, que
+      # malloc_trim(0) —solo opera sobre la arena principal— no libera). Un test A/B
+      # mostró que NO era la causa dominante ahí (la causa real fueron los
+      # concurrent.futures.Future reteniendo el RAW después de leído + cada
+      # read_group individual siendo demasiado grande — ver comentarios en
+      # fetch_active_products_data en main.py). Se mantiene igual como defensa
+      # adicional barata para xyz/pos_revenue_wh/pending_po, que todavía usan
+      # ThreadPoolExecutor con max_workers de hasta 20 y no fueron reescritas con el
+      # mismo criterio — no tiene costo de negocio, solo afecta al allocator de C.
+      - MALLOC_ARENA_MAX=1
+      # 2026-09-02: se probó ROTATION_PRODUCT_CHUNKS=2 + mem_limit=16g para acelerar
+      # el sync (bajar de 4 a 2 tramos). Resultado medido: el ciclo tardó MÁS (1845s
+      # vs 987s con chunks=4), sin beneficio de RAM que lo justifique (pico 5.6GB,
+      # bien dentro de los 10g de antes). El cuello de botella real es la latencia
+      # de Odoo por consulta (una sola read_group en pending_po tardó 358s, fase que
+      # ni siquiera usa este chunking) — partir en menos tramos no lo arregla.
+      # Revertido a los valores del informe de ayer.
+    ports:
+      - "127.0.0.1:9015:5176"
+    networks:
+      - default
+      - gb-edge
+    volumes:
+      - ./.env:/.env:ro
+      - ./backend/compradores.json:/app/compradores.json
+      # Antes faltaba este mount: el Dockerfile solo COPY *.py, así que vida_util.json
+      # nunca existía dentro del contenedor y el tope de vida útil de /api/purchase-suggestion
+      # quedaba siempre desactivado en producción (log: "No se pudo cargar vida_util.json").
+      - ./backend/vida_util.json:/app/vida_util.json
+      # optimized_sync.py busca estos maestros en la raiz del proyecto/contenedor.
+      # Sin los mounts, todos los productos terminan con origen "N/A".
+      - ./nombresjiji.csv:/nombresjiji.csv:ro
+      - ./clasificacion proveedores.csv:/clasificacion proveedores.csv:ro
+      - ./backend/daily_sales_cache.json:/app/daily_sales_cache.json
+      # runtime-cache/ es un bind mount de DIRECTORIO (no de archivo individual) —
+      # requisito para que _atomic_write_bytes() (mkstemp + os.replace) funcione:
+      # renombrar DENTRO de un directorio montado es válido; renombrar SOBRE un
+      # mount point de archivo individual falla siempre con EBUSY (confirmado en
+      # producción 2026-08-28). Solo contiene los archivos que necesitan escritura
+      # atómica (last_sync_cache.json y su .gz); el resto de los caches sigue
+      # montado individualmente porque se escriben en el lugar, sin rename.
+      - ./backend/runtime-cache:/app/runtime-cache
+      - ./backend/leadtimes.json:/app/leadtimes.json
+      - ./backend/clasificacion_proveedores_abc.json:/app/clasificacion_proveedores_abc.json
+      - ./backend/next_sync.json:/app/next_sync.json
+      - ./backend/purchase_orders_cache.json:/app/purchase_orders_cache.json
+      # Sidecar gzip pre-comprimido del anterior, para servir /api/purchase-orders con
+      # FileResponse directo (sin json.load()+reserializar en cada request — a 365d/~420k
+      # líneas eso tardaba 25-30s siempre). Mount de archivo individual igual que el .json:
+      # debe existir en el host ANTES de levantar el contenedor o Docker lo crea como
+      # directorio vacío.
+      - ./backend/purchase_orders_cache.json.gz:/app/purchase_orders_cache.json.gz
+      # Mismo sidecar, pre-filtrado por cada warehouse_access restringido (evita filtrar
+      # las 419k líneas en cada request para esos perfiles — ver RESTRICTED_WAREHOUSE_
+      # ACCESS_MODES en main.py). Placeholders vacíos hasta el primer sync con este código.
+      - ./backend/purchase_orders_cache.andys_only.json:/app/purchase_orders_cache.andys_only.json
+      - ./backend/purchase_orders_cache.andys_only.json.gz:/app/purchase_orders_cache.andys_only.json.gz
+      - ./backend/purchase_orders_cache.andys_yy_salas_only.json:/app/purchase_orders_cache.andys_yy_salas_only.json
+      - ./backend/purchase_orders_cache.andys_yy_salas_only.json.gz:/app/purchase_orders_cache.andys_yy_salas_only.json.gz
+      - ./backend/users_data.json:/app/users_data.json
+
+  # RESTAURADO 2026-09-02: stockpro.ati.com.bo (dominio de producción real, con un
+  # proxy externo aparte de gb-edge/quiebra-stg) apunta directo a 127.0.0.1:9016 --
+  # al dar de baja este contenedor el 2026-09-01 pensando que quiebra-stg era la única
+  # ruta, dejamos ese puerto sin nadie escuchando y tumbamos producción. Ver más abajo
+  # (fuera de este archivo) para la investigación de por qué existían dos rutas.
+  quiebra-frontend:
+    build: ./frontend
+    container_name: quiebra-frontend
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      - quiebra-backend
+    networks:
+      - default
+      - gb-edge
+    ports:
+      - "127.0.0.1:9016:5173"
+    volumes:
+      - ./frontend/dist:/app/dist:ro
+
+networks:
+  default: {}
+  gb-edge:
+    external: true
+    name: gb-edge
